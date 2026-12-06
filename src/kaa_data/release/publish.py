@@ -7,6 +7,7 @@ from pathlib import Path
 from collections import Counter
 
 from kaa_data.models import BuildReport, FetchReport, FileInfo, SkippedAsset
+from kaa_data.release.cnb import CnbClient
 from kaa_data.release.versioning import (
     base_sha_from_tag,
     format_manifest_version,
@@ -132,7 +133,7 @@ def write_build_report(path: Path, report: BuildReport) -> None:
         json.dump(payload, f, ensure_ascii=False, indent=2)
 
 
-def publish_release(
+def publish_github(
     tag: str,
     sha: str,
     release_dir: Path,
@@ -155,8 +156,22 @@ def publish_release(
         release_dir / "idol_cards.zip",
         release_dir / "skill_cards.zip",
         release_dir / "drinks.zip",
+        release_dir / "odekake.json",
         *(extra_assets or []),
     ]
+    assets = [p for p in assets if p.exists()]
+    view = subprocess.run(
+        ["gh", "release", "view", tag],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if view.returncode == 0:
+        subprocess.run(
+            ["gh", "release", "upload", tag, *map(str, assets), "--clobber"],
+            check=True,
+        )
+        return
     cmd = [
         "gh",
         "release",
@@ -169,8 +184,72 @@ def publish_release(
     ]
     if draft:
         cmd.append("--draft")
-    cmd.extend(str(p) for p in assets if p.exists())
+    cmd.extend(str(p) for p in assets)
     subprocess.run(cmd, check=True)
+
+
+def publish_cnb(
+    client: CnbClient,
+    tag: str,
+    cnb_dir: Path,
+    *,
+    title: str,
+    body: str,
+    target_commitish: str,
+) -> list[str]:
+    existing = client.get_release_by_tag(tag)
+    if existing is None:
+        release_id = client.create_release(
+            tag,
+            title=title,
+            body=body,
+            target_commitish=target_commitish,
+            make_latest="true",
+        )
+        present: set[str] = set()
+    else:
+        release_id = str(existing["id"])
+        present = {a.name for a in client.list_assets(existing)}
+
+    uploaded: list[str] = []
+    for f in sorted(cnb_dir.iterdir()):
+        if not f.is_file() or f.name in present:
+            continue
+        client.upload_asset(release_id, f)
+        uploaded.append(f.name)
+    return uploaded
+
+
+def prune_cnb(client: CnbClient, *, keep: int = 3) -> tuple[list[str], list[str]]:
+    """列出全部 release（按 tag 过滤 data- 前缀），保留最新 keep 个，删除其余。"""
+    if keep < 1:
+        raise ValueError("keep must be >= 1")
+    entries: list[tuple[str, dict]] = []
+    for release in client.list_releases():
+        raw_tag = (
+            release.get("tag_ref")
+            or release.get("tag_name")
+            or release.get("tag")
+            or ""
+        )
+        tag = str(raw_tag).removeprefix("refs/tags/")
+        if parse_data_tag(tag) is None:
+            continue
+        entries.append((tag, release))
+
+    kept = [tag for tag, _ in entries[:keep]]
+    removed = [tag for tag, _ in entries[keep:]]
+    latest_tag = next(
+        (tag for tag, release in entries if release.get("is_latest")), None
+    )
+    if latest_tag is not None and latest_tag in removed:
+        removed.remove(latest_tag)
+        kept.append(latest_tag)
+
+    for tag in removed:
+        release = next(r for t, r in entries if t == tag)
+        client.delete_release(str(release["id"]))
+    return kept, removed
 
 
 def make_build_report(

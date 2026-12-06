@@ -8,6 +8,9 @@ release = "output/release"
 game_db = "output/game.db"
 tasks = "output/tasks.json"
 build_report = "output/build-report.json"
+texts = "output/texts"
+adv_tasks = "output/adv_tasks.json"
+odekake = "output/odekake.json"
 
 [build]
 default_backend = "gom"
@@ -22,3 +25,9 @@ assets = "campus/cache/assets"
 [backends.gom]
 root = "GkmasObjectManager"
 request_timeout = 100
+
+[cnb]
+repo_slug = "kotonebot/kbot-apps/kaa-game-data"
+enabled = true
+target_commitish = "main"
+part_size = 62914560

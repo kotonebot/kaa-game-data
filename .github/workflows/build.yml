@@ -28,6 +28,20 @@ on:
         type: boolean
         required: false
         default: false
+      mirror_only:
+        description: '只补齐 CNB 镜像（从已有 GitHub Release 下载产物，不重新构建）'
+        type: boolean
+        required: false
+        default: false
+      publish_targets:
+        description: '发布目标：both=GitHub 与 CNB 都发布'
+        type: choice
+        required: false
+        default: both
+        options:
+          - both
+          - github
+          - cnb
 
 jobs:
   build:
@@ -59,8 +73,22 @@ jobs:
         id: check
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
           FORCE: ${{ inputs.force || 'false' }}
+          PUBLISH_TARGETS: ${{ inputs.publish_targets || 'both' }}
         run: |
+          if [ "$PUBLISH_TARGETS" != "github" ] || [ "${{ inputs.mirror_only }}" = "true" ]; then
+            if [ -z "$CNB_TOKEN" ]; then
+              echo "::error::CNB_TOKEN 未配置，无法发布到 CNB。请在仓库 Secrets 中设置 CNB_TOKEN。"
+              exit 1
+            fi
+          fi
+          if [ "${{ inputs.mirror_only }}" = "true" ]; then
+            echo "changed=false" >> $GITHUB_OUTPUT
+            echo "mirror_only=true" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          echo "mirror_only=false" >> $GITHUB_OUTPUT
           SHA=$(git -C ./gakumasu-diff rev-parse HEAD)
           echo "sha=$SHA" >> $GITHUB_OUTPUT
           if [ "$FORCE" = "true" ]; then
@@ -84,6 +112,9 @@ jobs:
               fi
             fi
           fi
+          if [ "$PUBLISH_TARGETS" = "cnb" ]; then
+            echo "changed=true" >> $GITHUB_OUTPUT
+          fi
 
       - name: Build
         if: steps.check.outputs.changed == 'true'
@@ -103,24 +134,66 @@ jobs:
         if: steps.check.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
           FORCE: ${{ inputs.force || 'false' }}
           DRAFT: ${{ inputs.draft || 'false' }}
+          PUBLISH_TARGETS: ${{ inputs.publish_targets || 'both' }}
           KAA_RELEASE_SUFFIX: ${{ steps.check.outputs.release_suffix }}
         run: |
+          set -o pipefail
           ARGS=(release)
           if [ "$FORCE" = "true" ]; then ARGS+=(--force); fi
           if [ -n "$KAA_RELEASE_SUFFIX" ]; then
             ARGS+=(--release-suffix "$KAA_RELEASE_SUFFIX")
           fi
           if [ "$DRAFT" = "true" ]; then ARGS+=(--draft); fi
-          kaa-data "${ARGS[@]}"
+          if [ "$PUBLISH_TARGETS" = "github" ]; then
+            ARGS+=(--skip-cnb)
+          elif [ "$PUBLISH_TARGETS" = "cnb" ]; then
+            ARGS+=(--cnb-only)
+          fi
+          kaa-data "${ARGS[@]}" 2>&1 | tee cnb-publish.log
+
+      - name: Report CNB mirror result
+        if: always() && steps.check.outputs.changed == 'true'
+        run: |
+          if grep -q '^CNB mirrored:' cnb-publish.log 2>/dev/null; then
+            grep '^CNB mirrored:' cnb-publish.log >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'CNB 镜像发布未执行' >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Prune old releases
         if: always()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
           PRUNE_DRY: ${{ inputs.prune_dry || 'false' }}
         run: |
           ARGS=(prune-releases --keep 3)
           if [ "$PRUNE_DRY" = "true" ]; then ARGS+=(--dry); fi
           kaa-data "${ARGS[@]}"
+
+  mirror:
+    name: Mirror existing release to CNB
+    if: inputs.mirror_only
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.10' }
+      - name: Install package
+        run: pip install -e .
+      - name: Mirror to CNB
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: |
+          if [ -z "$CNB_TOKEN" ]; then
+            echo "::error::CNB_TOKEN 未配置，无法镜像到 CNB。"
+            exit 1
+          fi
+          TAG=$(gh release list --limit 1 --json tagName -q '.[0].tagName')
+          kaa-data mirror --tag "$TAG"

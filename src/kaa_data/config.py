@@ -21,6 +21,9 @@ class PipelineConfig:
     game_db: Path
     tasks_path: Path
     build_report_path: Path
+    texts_dir: Path
+    adv_tasks_path: Path
+    odekake_path: Path
     default_backend: str
     zstd_level: int
     campus_root: Path
@@ -29,9 +32,15 @@ class PipelineConfig:
     campus_assets: Path
     gom_root: Path
     gom_request_timeout: int
+    cnb_slug: str
+    cnb_enabled: bool
+    cnb_target_commitish: str
+    part_size: int
 
     @classmethod
     def load(cls, root: Path | None = None) -> PipelineConfig:
+        from kaa_data.release.cnb import CNB_PART_SIZE, CNB_SLUG
+
         root = (root or Path.cwd()).resolve()
         config_path = root / "pipeline.toml"
         if not config_path.exists():
@@ -45,6 +54,7 @@ class PipelineConfig:
         build_cfg = data["build"]
         campus_cfg = data["backends"]["campus"]
         gom_cfg = data["backends"]["gom"]
+        cnb_cfg = data.get("cnb", {})
 
         campus_binary = root / campus_cfg["binary"]
         if os.name == "nt" and not campus_binary.suffix:
@@ -59,6 +69,9 @@ class PipelineConfig:
             game_db=root / output_cfg["game_db"],
             tasks_path=root / output_cfg["tasks"],
             build_report_path=root / output_cfg["build_report"],
+            texts_dir=root / output_cfg["texts"],
+            adv_tasks_path=root / output_cfg["adv_tasks"],
+            odekake_path=root / output_cfg["odekake"],
             default_backend=build_cfg["default_backend"],
             zstd_level=build_cfg["zstd_level"],
             campus_root=root / campus_cfg["root"],
@@ -67,11 +80,16 @@ class PipelineConfig:
             campus_assets=root / campus_cfg["assets"],
             gom_root=root / gom_cfg["root"],
             gom_request_timeout=gom_cfg["request_timeout"],
+            cnb_slug=cnb_cfg.get("repo_slug", CNB_SLUG),
+            cnb_enabled=cnb_cfg.get("enabled", True),
+            cnb_target_commitish=cnb_cfg.get("target_commitish", "main"),
+            part_size=cnb_cfg.get("part_size", CNB_PART_SIZE),
         )
 
     def ensure_output_dirs(self) -> None:
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.sprites_dir.mkdir(parents=True, exist_ok=True)
         self.release_dir.mkdir(parents=True, exist_ok=True)
+        self.texts_dir.mkdir(parents=True, exist_ok=True)
         for sub in ("idol_cards", "skill_cards", "drinks"):
             (self.sprites_dir / sub).mkdir(parents=True, exist_ok=True)
